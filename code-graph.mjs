@@ -29,7 +29,7 @@ const IGNORE_FILES = new Set([
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'code-graph.html'
 ]);
 
-export const FRAMEWORK_ENTRY_REGEX = /(?:^|[\\/])(?:page|layout|route|template|loading|error|global-error|not-found|default|middleware|manifest|robots|sitemap|instrumentation)\.[jt]sx?$|.*\.config\.(?:[jt]sx?|mjs|cjs)$|wrangler\.(?:jsonc?|toml)$|package\.json$|tsconfig.*\.json$|.*\.d\.ts$|(?:^|[\\/])(?:test|tests|__tests__|e2e)[\\/]|.*\.(?:test|spec)\.[jt]sx?$|.*\.(?:test|spec)\.m?[jt]s$|(?:^|[\\/])(?:public|scripts)[\\/]|(?:^|[\\/])(?:main|index|server|worker|app)\.[jt]sx?$|(?:^|[\\/])(?:__main__|manage|setup)\.py$/i;
+export const FRAMEWORK_ENTRY_REGEX = /(?:^|[\\/])(?:page|layout|route|template|loading|error|global-error|not-found|default|middleware|manifest|robots|sitemap|instrumentation)\.[jt]sx?$|.*\.config\.(?:[jt]sx?|mjs|cjs)$|wrangler\.(?:jsonc?|toml)$|package\.json$|tsconfig.*\.json$|.*\.d\.ts$|(?:^|[\\/])(?:test|tests|__tests__|e2e)[\\/]|.*\.(?:test|spec)\.[jt]sx?$|.*\.(?:test|spec)\.m?[jt]s$|(?:^|[\\/])(?:public|scripts|functions)[\\/]|(?:^|[\\/])(?:main|index|server|worker|app)\.[jt]sx?$|.*\.html?$|(?:^|[\\/])(?:__main__|manage|setup)\.py$/i;
 
 export const ENTRY_WHITELIST_REGEX = FRAMEWORK_ENTRY_REGEX;
 
@@ -2117,6 +2117,15 @@ Options:
 
 const __thisFile = fileURLToPath(import.meta.url);
 const __entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (__entry && path.resolve(__thisFile) === __entry) {
+let isMain = false;
+try {
+  const realThis = fs.realpathSync(path.resolve(__thisFile)).toLowerCase();
+  const realEntry = __entry ? fs.realpathSync(__entry).toLowerCase() : '';
+  isMain = Boolean(realEntry && realThis === realEntry);
+} catch {
+  isMain = Boolean(__entry && path.resolve(__thisFile).toLowerCase() === __entry.toLowerCase());
+}
+
+if (isMain) {
   runCLI();
 }
