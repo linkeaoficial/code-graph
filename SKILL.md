@@ -26,11 +26,11 @@ node code-graph.mjs <comando> [opciones]
 |---|---|---|
 | `node code-graph.mjs map` | Al inicio de una tarea o para ver el panorama general del repositorio. | Directorios con conteo de archivos, edges y top hubs (`★`). |
 | `node code-graph.mjs map <directorio>` | Para explorar los archivos y exports de un módulo específico. | IDs numéricos estables, archivos, exports y conexiones. |
-| `node code-graph.mjs inspect <archivo\|símbolo>` | **Antes de editar cualquier archivo.** | Exports, dependencias directas y `#B` (Blast Radius recursivo). |
-| `node code-graph.mjs check <archivo>` | **Atajo todo-en-uno pre-edición.** | Combina `inspect` + exports de dependencias directas + `#B` en una sola llamada. |
+| `node code-graph.mjs inspect <archivo\|símbolo\|#id>` | **Antes de editar cualquier archivo.** | Acepta nombre o ID numérico (ej: `52` o `#52`). LOC, exports, dependencias y Blast Radius `#B`. |
+| `node code-graph.mjs check <archivo\|#id>` | **Atajo todo-en-uno pre-edición.** | Combina `inspect` + exports de dependencias directas + `#B` en una sola llamada. |
 | `node code-graph.mjs find <símbolo>` | **Antes de renombrar o refactorizar una función/clase.** | Dónde se define y **todos** los archivos que la importan (con sus alias). |
 | `node code-graph.mjs trace <origen> <destino>` | Para depurar flujos o entender cómo se comunican dos módulos. | Secuencia exacta de imports entre ambos módulos (`A > B > C`). |
-| `node code-graph.mjs health` | Para auditorías arquitectónicas, refactorizaciones y antes de hacer commit. | Ciclos (`CYCLES`), God Files (`GOD_FILES`), no usados (`UNUSED`) y huérfanos (`ISOLATED`). |
+| `node code-graph.mjs health` | Para auditorías arquitectónicas, refactorizaciones y antes de hacer commit. | Ciclos (`CYCLES`), Monolitos (`MONOLITHS`), Entrypoints (`FRAMEWORK_ENTRIES`), God Files y Dead Code verificado. |
 | `node code-graph.mjs export-html` | **SOLO si el usuario solicita ver el mapa visual interactivo.** | Genera `code-graph.html` con dashboard visual para inspección humana. |
 
 ### Banderas y Opciones
@@ -52,6 +52,7 @@ node code-graph.mjs <comando> [opciones]
   3. El archivo que **define** un símbolo que vas a usar (vía `find <símbolo>`).
 - **NUNCA** abras un archivo solo para "ver qué exporta" — eso es `node code-graph.mjs check <archivo>`.
 - **NUNCA** abras más de 5 archivos por tarea sin antes volver a consultar `map`.
+- **⚠️ ARCHIVOS MONOLÍTICOS (>500 LOC):** Si `inspect` alerta `MONOLITH WARNING`, **NUNCA** leas el archivo completo en el contexto. Usa `find <símbolo>` o lee únicamente la función específica usando rangos de líneas (`StartLine`/`EndLine`).
 - Si después de `inspect` + `trace` no puedes decidir, haz **UNA** pregunta al usuario en vez de leer archivos de más.
 
 ---
@@ -64,6 +65,7 @@ La CLI tiene limitaciones en casos específicos. Cuando ocurra una de estas, se 
    `grep -rn "import(" <dir> --include="*.ts" | head -20`
 2. **`inspect <x>` devuelve `NO_MATCH`**: El símbolo puede estar re-exportado por un barrel file o ser dinámico. Prueba `inspect <barrel_cercano>` primero, luego grep.
 3. **`trace` devuelve `NO_PATH` pero sabes que hay conexión**: Probablemente sea un import dinámico o un framework con ruteo mágico (Next.js `app/`, Django `urls.py`). No inventes la ruta: reporta que el grafo estático no la contiene.
+4. **Puntos de entrada de framework (`FRAMEWORK_ENTRIES`)**: Archivos como `route.ts`, `page.tsx`, `layout.tsx`, configs y tests son invocados por el framework o HTTP. **NO** son código muerto aunque `in_degree` sea 0.
 
 ---
 
@@ -72,9 +74,11 @@ La CLI tiene limitaciones en casos específicos. Cuando ocurra una de estas, se 
 - `#B d2: 0 files (safe)`: Puedes editar el archivo con blast radius cero.
 - `#B d2: N files, sev:X`: $\text{sev} = 1 + \log(1 + \text{in\_degree})$. `sev >= 2.5` significa que el archivo es un hub central; edita con extrema cautela y ejecuta tests.
 - `#H CYCLES: N` con $N > 0$: **NO** refactorices el módulo completo sin resolver el ciclo primero. Es la causa #1 de bugs post-refactor.
+- `#H MONOLITHS: N`: Archivos gigantes (>500 líneas) con alta complejidad interna.
 - `#H GOD_FILES`: Ese archivo tiene acoplamiento excesivo y necesita división modular.
-- `#H UNUSED: N`: Archivos que nadie importa pero que importan a otros (candidatos a código muerto).
-- `#H ISOLATED: N`: Archivos 100% desconectados (sin imports ni exportadores).
+- `#H FRAMEWORK_ENTRIES: N`: Rutas de Next.js, endpoints de API, configs y tests activos.
+- `#H UNUSED: N`: Módulos internos no importados por nadie (candidatos reales a código muerto).
+- `#H ISOLATED: N`: Archivos 100% desconectados no pertenecientes a framework ni configs.
 
 ---
 

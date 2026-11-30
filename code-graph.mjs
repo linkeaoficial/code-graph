@@ -29,7 +29,9 @@ const IGNORE_FILES = new Set([
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'code-graph.html'
 ]);
 
-const ENTRY_WHITELIST_REGEX = /(?:^|[\\/])(?:package\.json|tsconfig.*\.json|vite\.config\.[jt]s|next\.config\.[jt]s|webpack\.config\.[jt]s|tailwind\.config\.[jt]s|rollup\.config\.[jt]s|eslint\.config\.[jt]s|jest\.config\.[jt]s|vitest\.config\.[jt]s|app[\\/].*page\.[jt]sx?|app[\\/].*layout\.[jt]sx?|pages[\\/].*\.[jt]sx?|main\.[jt]sx?|index\.[jt]sx?|__main__\.py|manage\.py|setup\.py)$/i;
+export const FRAMEWORK_ENTRY_REGEX = /(?:^|[\\/])(?:page|layout|route|template|loading|error|global-error|not-found|default|middleware|manifest|robots|sitemap|instrumentation)\.[jt]sx?$|.*\.config\.(?:[jt]sx?|mjs|cjs)$|wrangler\.(?:jsonc?|toml)$|package\.json$|tsconfig.*\.json$|.*\.d\.ts$|(?:^|[\\/])(?:test|tests|__tests__|e2e)[\\/]|.*\.(?:test|spec)\.[jt]sx?$|.*\.(?:test|spec)\.m?[jt]s$|(?:^|[\\/])(?:public|scripts)[\\/]|(?:^|[\\/])(?:main|index|server|worker|app)\.[jt]sx?$|(?:^|[\\/])(?:__main__|manage|setup)\.py$/i;
+
+export const ENTRY_WHITELIST_REGEX = FRAMEWORK_ENTRY_REGEX;
 
 export function parseGitignore(rootDir) {
   const gitignorePath = path.join(rootDir, '.gitignore');
@@ -763,7 +765,7 @@ export class CodeGraph {
     const resolver = new Resolver(this.rootDir, fileSet);
 
     const oldCache = forceRefresh ? null : this.loadCache();
-    const newCache = { version: 4, files: {} };
+    const newCache = { version: 5, files: {} };
     const parsedFiles = new Map();
 
     for (const rel of relFiles) {
@@ -778,14 +780,16 @@ export class CodeGraph {
       if (stat.size > 2 * 1024 * 1024) continue;
 
       const cached = oldCache?.files?.[rel];
-      if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+      if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size && cached.data?.loc !== undefined) {
         parsedFiles.set(rel, cached.data);
         newCache.files[rel] = cached;
       } else {
         const content = fs.readFileSync(abs, 'utf-8');
+        const loc = content.split('\n').length;
         const ext = path.extname(rel).toLowerCase();
         const { clean, stringRanges } = tokenizeAndClean(content, ext);
         const extracted = extractEdgesAndExports(clean, stringRanges, ext);
+        extracted.loc = loc;
         parsedFiles.set(rel, extracted);
         newCache.files[rel] = {
           mtime: stat.mtimeMs,
@@ -799,10 +803,11 @@ export class CodeGraph {
 
     for (const rel of relFiles) {
       const numId = this.idMap.get(rel);
-      const parsed = parsedFiles.get(rel) || { imports: [], importedSymbols: [], reexportedSymbols: [], exports: [], isBarrel: false };
+      const parsed = parsedFiles.get(rel) || { imports: [], importedSymbols: [], reexportedSymbols: [], exports: [], isBarrel: false, loc: 0 };
       this.nodes.set(rel, {
         numId,
         path: rel,
+        loc: parsed.loc || 0,
         exports: parsed.exports,
         isBarrel: parsed.isBarrel,
         importsRaw: parsed.imports,
@@ -1114,6 +1119,8 @@ export class CodeGraph {
     const cycles = this.findCycles();
     const isolated = [];
     const unused = [];
+    const frameworkEntries = [];
+    const monoliths = [];
     const godFiles = [];
     let totalDynamic = 0;
 
@@ -1121,14 +1128,32 @@ export class CodeGraph {
     for (const [rel, node] of this.nodes.entries()) {
       const inDeg = node.importedBy.size;
       const outDeg = node.linksTo.size;
+      const loc = node.loc || 0;
       totalDynamic += node.dynamicLinks;
-      degrees.push({ rel, numId: node.numId, inDeg, outDeg, total: inDeg + outDeg });
+      degrees.push({ rel, numId: node.numId, inDeg, outDeg, total: inDeg + outDeg, loc });
 
-      if (inDeg === 0 && !ENTRY_WHITELIST_REGEX.test(rel)) {
-        if (outDeg === 0) isolated.push(node);
-        else unused.push(node);
+      if (loc >= 500) {
+        monoliths.push({
+          rel,
+          numId: node.numId,
+          loc,
+          exportsCount: node.exports.length,
+          inDeg,
+          outDeg
+        });
+      }
+
+      if (inDeg === 0) {
+        if (FRAMEWORK_ENTRY_REGEX.test(rel)) {
+          frameworkEntries.push(node);
+        } else {
+          if (outDeg === 0) isolated.push(node);
+          else unused.push(node);
+        }
       }
     }
+
+    monoliths.sort((a, b) => b.loc - a.loc);
 
     degrees.sort((a, b) => b.total - a.total);
     const p95Idx = Math.floor(degrees.length * 0.05);
@@ -1144,6 +1169,8 @@ export class CodeGraph {
       fileCount: this.nodes.size,
       edgeCount: [...this.nodes.values()].reduce((acc, n) => acc + n.linksTo.size, 0),
       cycles,
+      frameworkEntries,
+      monoliths,
       isolated,
       unused,
       godFiles,
@@ -1278,12 +1305,23 @@ Options:
       return;
     }
 
-    const q = query.toLowerCase();
+    const q = query.toLowerCase().trim();
     const matches = [];
 
-    for (const [rel, n] of graph.nodes.entries()) {
-      if (rel.toLowerCase().includes(q) || n.exports.some(e => e.toLowerCase().includes(q))) {
-        matches.push(n);
+    // Direct numeric ID match (#52 or 52)
+    if (/^#?\d+$/.test(q)) {
+      const num = parseInt(q.replace('#', ''), 10);
+      const relByNum = graph.revIdMap.get(num);
+      if (relByNum && graph.nodes.has(relByNum)) {
+        matches.push(graph.nodes.get(relByNum));
+      }
+    }
+
+    if (matches.length === 0) {
+      for (const [rel, n] of graph.nodes.entries()) {
+        if (rel.toLowerCase().includes(q) || n.exports.some(e => e.toLowerCase().includes(q))) {
+          matches.push(n);
+        }
       }
     }
 
@@ -1296,6 +1334,7 @@ Options:
       console.log(JSON.stringify(matches.map(m => ({
         id: m.numId,
         path: m.path,
+        loc: m.loc || 0,
         exports: m.exports,
         dependsOn: [...m.linksTo],
         usedBy: [...m.importedBy],
@@ -1307,7 +1346,11 @@ Options:
     for (const target of matches.slice(0, 5)) {
       const blast = graph.getBlastRadius(target.path, maxDepth, excludeType) || [];
       const barrelFlag = target.isBarrel ? ' #barrel' : '';
-      console.log(`\n=== TARGET [${target.numId}] ${target.path}${barrelFlag} ===`);
+      const locStr = target.loc ? ` | ${target.loc.toLocaleString()} LOC` : '';
+      console.log(`\n=== TARGET [${target.numId}] ${target.path}${barrelFlag}${locStr} ===`);
+      if (target.loc >= 500) {
+        console.log(`⚠️ MONOLITH WARNING: ${target.loc.toLocaleString()} lines. Avoid loading whole file into context! Use symbol search (find <symbol>) or grep with line limits.`);
+      }
       console.log(`EXPORTS: ${target.exports.join(', ') || 'none'}`);
 
       const importsList = [...target.linksTo].map(t => `${graph.idMap.get(t)}(${path.basename(t)})`);
@@ -1421,7 +1464,7 @@ Options:
       return;
     }
 
-    console.log(`#H files:${health.fileCount} edges:${health.edgeCount} unused:${health.unused.length} isolated:${health.isolated.length}`);
+    console.log(`#H files:${health.fileCount} edges:${health.edgeCount} entries:${health.frameworkEntries.length} monoliths:${health.monoliths.length} unused:${health.unused.length} isolated:${health.isolated.length}`);
 
     if (health.cycles.length > 0) {
       console.log(`CYCLES (${health.cycles.length}):`);
@@ -1434,6 +1477,16 @@ Options:
       console.log('CYCLES: none (clean acyclic graph)');
     }
 
+    if (health.monoliths.length > 0) {
+      console.log(`MONOLITHS (High Complexity, >500 LOC) [${health.monoliths.length} files]:`);
+      for (const m of health.monoliths.slice(0, 5)) {
+        console.log(`  [${m.numId}] ${m.rel} (${m.loc.toLocaleString()} lines, ${m.exportsCount} exports) ⚠️`);
+      }
+      if (health.monoliths.length > 5) console.log(`  ... +${health.monoliths.length - 5} more`);
+    } else {
+      console.log('MONOLITHS: none (all files < 500 LOC)');
+    }
+
     if (health.godFiles.length > 0) {
       console.log(`GOD_FILES (High Coupling, Top 5%):`);
       for (const g of health.godFiles.slice(0, 5)) {
@@ -1443,20 +1496,32 @@ Options:
       console.log('GOD_FILES: none');
     }
 
+    if (health.frameworkEntries.length > 0) {
+      console.log(`FRAMEWORK_ENTRIES (Routes/Configs/Tests) [${health.frameworkEntries.length} files]:`);
+      for (const fe of health.frameworkEntries.slice(0, 6)) {
+        console.log(`  [${fe.numId}] ${fe.path}`);
+      }
+      if (health.frameworkEntries.length > 6) console.log(`  ... +${health.frameworkEntries.length - 6} more`);
+    }
+
     if (health.unused.length > 0) {
       console.log(`UNUSED (Probable Dead Code, in=0, out>0) [${health.unused.length} files]:`);
       for (const u of health.unused.slice(0, 8)) {
         console.log(`  [${u.numId}] ${u.path} (out:${u.linksTo.size})`);
       }
       if (health.unused.length > 8) console.log(`  ... +${health.unused.length - 8} more`);
+    } else {
+      console.log('UNUSED: none (no unreferenced internal code detected)');
     }
 
     if (health.isolated.length > 0) {
-      console.log(`ISOLATED (in=0, out=0) [${health.isolated.length} files]:`);
+      console.log(`ISOLATED (in=0, out=0, non-entrypoints) [${health.isolated.length} files]:`);
       for (const o of health.isolated.slice(0, 8)) {
         console.log(`  [${o.numId}] ${o.path}`);
       }
       if (health.isolated.length > 8) console.log(`  ... +${health.isolated.length - 8} more`);
+    } else {
+      console.log('ISOLATED: none (no orphan disconnected files)');
     }
 
     if (health.totalDynamic > 0) {
@@ -1476,6 +1541,8 @@ Options:
     const health = graph.getHealthReport();
     const cycleSet = new Set(health.cycles.flat());
     const godSet = new Set(health.godFiles.map(g => g.rel));
+    const monolithSet = new Set(health.monoliths.map(m => m.rel));
+    const entrySet = new Set(health.frameworkEntries.map(e => e.path));
     const unusedSet = new Set(health.unused.map(u => u.path));
 
     // Paleta Anti-Slop (Linear / Dark Tech de Taste-Skill)
@@ -1491,6 +1558,11 @@ Options:
         colorBg = '#271b1b';
         colorBorder = '#ef4444'; // red accent
         fontColor = '#fca5a5';
+      } else if (monolithSet.has(rel)) {
+        group = 'monolith';
+        colorBg = '#251b2e';
+        colorBorder = '#a855f7'; // purple accent
+        fontColor = '#d8b4fe';
       } else if (cycleSet.has(rel)) {
         group = 'cycle';
         colorBg = '#271f16';
@@ -1506,6 +1578,11 @@ Options:
         colorBg = '#13241b';
         colorBorder = '#10b981'; // emerald accent
         fontColor = '#6ee7b7';
+      } else if (entrySet.has(rel)) {
+        group = 'entry';
+        colorBg = '#172033';
+        colorBorder = '#3b82f6'; // blue accent
+        fontColor = '#93c5fd';
       } else if (unusedSet.has(rel)) {
         group = 'unused';
         colorBg = '#18181b';
@@ -1516,8 +1593,9 @@ Options:
       nodesData.push({
         id: node.numId,
         label: path.basename(rel),
-        title: rel,
+        title: `${rel}${node.loc ? ` (${node.loc.toLocaleString()} lines)` : ''}`,
         fullPath: rel,
+        loc: node.loc || 0,
         exports: node.exports,
         inDeg: node.importedBy.size,
         outDeg: node.linksTo.size,
@@ -1854,6 +1932,8 @@ Options:
   <div class="legend">
     <div class="legend-item"><div class="dot" style="background:#10b981"></div> Hub (&ge;5 in)</div>
     <div class="legend-item"><div class="dot" style="background:#06b6d4"></div> Barrel File</div>
+    <div class="legend-item"><div class="dot" style="background:#a855f7"></div> Monolith (&gt;500 LOC)</div>
+    <div class="legend-item"><div class="dot" style="background:#3b82f6"></div> Framework Entry</div>
     <div class="legend-item"><div class="dot" style="background:#f59e0b"></div> Cycle</div>
     <div class="legend-item"><div class="dot" style="background:#ef4444"></div> God File</div>
     <div class="legend-item"><div class="dot" style="background:#71717a"></div> Standard Module</div>

@@ -124,6 +124,25 @@ fs.writeFileSync(path.join(testDir, 'src/utils/orphanIsolated.ts'), `
 const answer = 42;
 `);
 
+// 10. Framework Entrypoints (Next.js App Router routes & pages)
+fs.mkdirSync(path.join(testDir, 'src/app/api/users'), { recursive: true });
+fs.writeFileSync(path.join(testDir, 'src/app/api/users/route.ts'), `
+import { Database } from '@/services/db';
+export async function GET() { return Response.json({ ok: true }); }
+`);
+
+fs.writeFileSync(path.join(testDir, 'src/app/page.tsx'), `
+import { log } from '@/utils/logger';
+export default function Page() { log('render'); return null; }
+`);
+
+// 11. Monolith file (>500 LOC)
+const lines = ['export const MONOLITH = true;'];
+for (let i = 0; i < 520; i++) {
+  lines.push(`export function func_${i}() { return ${i}; }`);
+}
+fs.writeFileSync(path.join(testDir, 'src/services/giantMonolith.ts'), lines.join('\n'));
+
 console.log('--- RUNNING 10/10 MASTER VALIDATION SUITE ---');
 
 const graph = new CodeGraph(testDir).build(true);
@@ -189,6 +208,27 @@ if (!trace || trace[0] !== 'src/api/authController.ts' || trace[trace.length - 1
   throw new Error('Trace failed!');
 }
 console.log('✓ Test 8: Bidirectional BFS trace passed!');
+
+// Test 9: Framework entrypoints isolation (route.ts & page.tsx must NOT be in unused/isolated)
+const entryPaths = health.frameworkEntries.map(e => e.path);
+if (unusedPaths.includes('src/app/api/users/route.ts') || isolatedPaths.includes('src/app/page.tsx')) {
+  throw new Error('Framework route.ts or page.tsx was falsely classified as dead code!');
+}
+if (!entryPaths.includes('src/app/api/users/route.ts') || !entryPaths.includes('src/app/page.tsx')) {
+  throw new Error('Framework route.ts or page.tsx missing from frameworkEntries!');
+}
+console.log('✓ Test 9: Framework entrypoints (route.ts, page.tsx) zero-false-positive filtering passed!');
+
+// Test 10: Monolith detection and LOC calculation
+const monolithPaths = health.monoliths.map(m => m.rel);
+if (!monolithPaths.includes('src/services/giantMonolith.ts')) {
+  throw new Error('Monolith detection failed! giantMonolith.ts (>500 LOC) not found.');
+}
+const mono = health.monoliths.find(m => m.rel === 'src/services/giantMonolith.ts');
+if (!mono || mono.loc < 520) {
+  throw new Error(`Monolith LOC calculation failed! Expected >= 520, got ${mono?.loc}`);
+}
+console.log(`✓ Test 10: Monolith detection & accurate LOC calculation (${mono.loc} lines) passed!`);
 
 fs.rmSync(testDir, { recursive: true, force: true });
 console.log('\n=======================================================');

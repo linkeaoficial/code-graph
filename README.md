@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square" alt="License: MIT"></a>
+  <a href="#version"><img src="https://img.shields.io/badge/Version-3.1.0-8b5cf6.svg?style=flat-square" alt="Version 3.1.0"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/Node-%3E%3D14.0.0-38bdf8.svg?style=flat-square" alt="Node: >=14.0.0"></a>
   <a href="#zero-dependency"><img src="https://img.shields.io/badge/Dependencies-Zero-6366f1.svg?style=flat-square" alt="Zero Dependencies"></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/Token_Savings-75%25_to_90%25-06b6d4.svg?style=flat-square" alt="Token Savings"></a>
@@ -137,8 +138,12 @@ Salida esperada:
 ✓ Test 6: Iterative Tarjan SCC cycle detection passed!
 ✓ Test 7: Health unused (dead code) vs isolated files passed!
 ✓ Test 8: Bidirectional BFS trace passed!
+✓ Test 9: Framework entrypoints (route.ts, page.tsx) zero-false-positive filtering passed!
+✓ Test 10: Monolith detection & accurate LOC calculation (521 lines) passed!
 
+=======================================================
 >>> 10/10 CERTIFIED: ALL MASTER SUITE TESTS PASSED! <<<
+=======================================================
 ```
 
 ---
