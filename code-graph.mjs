@@ -29,7 +29,7 @@ const IGNORE_FILES = new Set([
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'code-graph.html'
 ]);
 
-export const FRAMEWORK_ENTRY_REGEX = /(?:^|[\\/])(?:page|layout|route|template|loading|error|global-error|not-found|default|middleware|manifest|robots|sitemap|instrumentation)\.[jt]sx?$|.*\.config\.(?:[jt]sx?|mjs|cjs)$|wrangler\.(?:jsonc?|toml)$|package\.json$|tsconfig.*\.json$|.*\.d\.ts$|(?:^|[\\/])(?:test|tests|__tests__|e2e)[\\/]|.*\.(?:test|spec)\.[jt]sx?$|.*\.(?:test|spec)\.m?[jt]s$|(?:^|[\\/])(?:public|scripts|functions)[\\/]|(?:^|[\\/])(?:main|index|server|worker|app)\.[jt]sx?$|.*\.html?$|(?:^|[\\/])(?:__main__|manage|setup)\.py$/i;
+export const FRAMEWORK_ENTRY_REGEX = /(?:^|[\\/])(?:page|layout|route|template|loading|error|global-error|not-found|default|middleware|manifest|robots|sitemap|instrumentation|request)\.[jt]sx?$|(?:^|[\\/])i18n[\\/].*\.[jt]sx?$|.*\.config\.(?:[jt]sx?|mjs|cjs)$|wrangler\.(?:jsonc?|toml)$|package\.json$|tsconfig.*\.json$|.*\.d\.ts$|(?:^|[\\/])(?:test|tests|__tests__|e2e)[\\/]|.*\.(?:test|spec)\.[jt]sx?$|.*\.(?:test|spec)\.m?[jt]s$|(?:^|[\\/])(?:public|scripts|functions)[\\/]|(?:^|[\\/])(?:main|index|server|worker|app|build|check|seed|migrate|deploy)\.(?:[jt]sx?|mjs|cjs)$|.*\.html?$|(?:^|[\\/])(?:__main__|manage|setup)\.py$/i;
 
 export const ENTRY_WHITELIST_REGEX = FRAMEWORK_ENTRY_REGEX;
 
@@ -1132,7 +1132,7 @@ export class CodeGraph {
       totalDynamic += node.dynamicLinks;
       degrees.push({ rel, numId: node.numId, inDeg, outDeg, total: inDeg + outDeg, loc });
 
-      if (loc >= 500) {
+      if (loc >= 500 && !rel.endsWith('.d.ts') && !rel.endsWith('.gen.ts')) {
         monoliths.push({
           rel,
           numId: node.numId,
@@ -1348,7 +1348,7 @@ Options:
       const barrelFlag = target.isBarrel ? ' #barrel' : '';
       const locStr = target.loc ? ` | ${target.loc.toLocaleString()} LOC` : '';
       console.log(`\n=== TARGET [${target.numId}] ${target.path}${barrelFlag}${locStr} ===`);
-      if (target.loc >= 500) {
+      if (target.loc >= 500 && !target.path.endsWith('.d.ts')) {
         console.log(`⚠️ MONOLITH WARNING: ${target.loc.toLocaleString()} lines. Avoid loading whole file into context! Use symbol search (find <symbol>) or grep with line limits.`);
       }
       console.log(`EXPORTS: ${target.exports.join(', ') || 'none'}`);
