@@ -535,7 +535,7 @@ export class Resolver {
     this.rootDir = rootDir;
     this.fileSet = fileSet;
     this.aliasRules = [];
-    this.pkgImports = {};
+    this.pkgImportScopes = [];
     this.initConfigs();
   }
 
@@ -554,6 +554,8 @@ export class Resolver {
         const full = path.join(dir, entry.name);
         if (entry.isFile() && /^tsconfig.*\.json$|^jsconfig.*\.json$/.test(entry.name)) {
           this.loadConfigFile(full);
+        } else if (entry.isFile() && entry.name === 'package.json') {
+          this.loadPackageJson(full);
         } else if (entry.isDirectory()) {
           scanConfigFiles(full, depth + 1);
         }
@@ -561,17 +563,21 @@ export class Resolver {
     };
 
     scanConfigFiles(this.rootDir);
-    this.aliasRules.sort((a, b) => b.length - a.length);
+  }
 
-    const pkgPath = path.join(this.rootDir, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-        if (pkg.imports && typeof pkg.imports === 'object') {
-          this.pkgImports = pkg.imports;
-        }
-      } catch {}
-    }
+  loadPackageJson(pkgAbsPath) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgAbsPath, 'utf-8'));
+      if (pkg.imports && typeof pkg.imports === 'object') {
+        const pkgDir = path.dirname(pkgAbsPath);
+        const scopeDirRel = path.relative(this.rootDir, pkgDir).replace(/\\/g, '/');
+        this.pkgImportScopes.push({
+          scopeDirRel,
+          scopeDepth: scopeDirRel === '' ? 0 : scopeDirRel.split('/').length,
+          imports: pkg.imports
+        });
+      }
+    } catch {}
   }
 
   loadConfigFile(configAbsPath) {
@@ -580,18 +586,25 @@ export class Resolver {
       const parsed = parseJSONC(raw);
       if (parsed?.compilerOptions?.paths) {
         const configDir = path.dirname(configAbsPath);
+        const scopeDirRel = path.relative(this.rootDir, configDir).replace(/\\/g, '/');
+        const scopeDepth = scopeDirRel === '' ? 0 : scopeDirRel.split('/').length;
         const baseUrl = parsed.compilerOptions.baseUrl || '.';
         const baseAbs = path.resolve(configDir, baseUrl);
         for (const [pattern, targets] of Object.entries(parsed.compilerOptions.paths)) {
           if (!targets || !targets.length) continue;
-          const target = targets[0];
           const cleanPattern = pattern.replace(/\*$/, '');
-          const cleanTarget = target.replace(/\*$/, '');
-          const targetAbs = path.resolve(baseAbs, cleanTarget);
-          const targetRel = path.relative(this.rootDir, targetAbs).replace(/\\/g, '/');
+          const mappedTargets = [];
+          for (const target of targets) {
+            const cleanTarget = target.replace(/\*$/, '');
+            const targetAbs = path.resolve(baseAbs, cleanTarget);
+            const targetRel = path.relative(this.rootDir, targetAbs).replace(/\\/g, '/');
+            mappedTargets.push(targetRel === '' ? '.' : targetRel);
+          }
           this.aliasRules.push({
+            scopeDirRel,
+            scopeDepth,
             pattern: cleanPattern,
-            targetRel: targetRel === '' ? '.' : targetRel,
+            targets: mappedTargets,
             length: cleanPattern.length
           });
         }
@@ -607,11 +620,25 @@ export class Resolver {
       return this.resolvePython(specifier, fromFileRel);
     }
 
+    const isInScope = (scopeDirRel) =>
+      scopeDirRel === '' ||
+      fromFileRel === scopeDirRel ||
+      fromFileRel.startsWith(scopeDirRel + '/');
+
     if (specifier.startsWith('#')) {
-      const mapped = this.pkgImports[specifier];
-      if (mapped && typeof mapped === 'string') {
-        const clean = mapped.replace(/^\.\//, '');
-        return this.tryExtensions(clean);
+      const scopedPkgs = this.pkgImportScopes
+        .filter(p => isInScope(p.scopeDirRel))
+        .sort((a, b) => b.scopeDepth - a.scopeDepth);
+      for (const pkgScope of scopedPkgs) {
+        const mapped = pkgScope.imports[specifier];
+        if (mapped && typeof mapped === 'string') {
+          const clean = mapped.replace(/^\.\//, '');
+          const combined = pkgScope.scopeDirRel
+            ? path.join(pkgScope.scopeDirRel, clean).replace(/\\/g, '/')
+            : clean;
+          const found = this.tryExtensions(combined);
+          if (found) return found;
+        }
       }
     }
 
@@ -621,12 +648,44 @@ export class Resolver {
       return this.tryExtensions(combined);
     }
 
-    for (const rule of this.aliasRules) {
+    // Pass 1: In-scope tsconfig/jsconfig rules (closest scopeDir wins, then longest pattern)
+    const scopedRules = this.aliasRules
+      .filter(r => isInScope(r.scopeDirRel))
+      .sort((a, b) => (b.scopeDepth - a.scopeDepth) || (b.length - a.length));
+
+    let claimedScopeDepth = -1;
+    for (const rule of scopedRules) {
+      if (claimedScopeDepth !== -1 && rule.scopeDepth < claimedScopeDepth) {
+        break;
+      }
+      if (specifier.startsWith(rule.pattern)) {
+        claimedScopeDepth = rule.scopeDepth;
+        const suffix = specifier.slice(rule.pattern.length);
+        for (const targetRel of rule.targets) {
+          const resolvedRel = path.join(targetRel, suffix).replace(/\\/g, '/');
+          const found = this.tryExtensions(resolvedRel);
+          if (found) return found;
+        }
+      }
+    }
+
+    if (claimedScopeDepth !== -1) {
+      return null;
+    }
+
+    // Pass 2: Cross-package alias fallback ONLY when no in-scope rule claimed the prefix
+    const externalRules = this.aliasRules
+      .filter(r => !isInScope(r.scopeDirRel))
+      .sort((a, b) => b.length - a.length);
+
+    for (const rule of externalRules) {
       if (specifier.startsWith(rule.pattern)) {
         const suffix = specifier.slice(rule.pattern.length);
-        const resolvedRel = path.join(rule.targetRel, suffix).replace(/\\/g, '/');
-        const found = this.tryExtensions(resolvedRel);
-        if (found) return found;
+        for (const targetRel of rule.targets) {
+          const resolvedRel = path.join(targetRel, suffix).replace(/\\/g, '/');
+          const found = this.tryExtensions(resolvedRel);
+          if (found) return found;
+        }
       }
     }
 

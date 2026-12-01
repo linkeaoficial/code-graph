@@ -140,6 +140,7 @@ Salida esperada:
 ✓ Test 8: Bidirectional BFS trace passed!
 ✓ Test 9: Framework entrypoints (route.ts, page.tsx) zero-false-positive filtering passed!
 ✓ Test 10: Monolith detection & accurate LOC calculation (521 lines) passed!
+✓ Test 11: Scoped tsconfig alias resolution (no cross-app @/* collision) passed!
 
 =======================================================
 >>> 10/10 CERTIFIED: ALL MASTER SUITE TESTS PASSED! <<<

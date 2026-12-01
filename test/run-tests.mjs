@@ -143,6 +143,32 @@ for (let i = 0; i < 520; i++) {
 }
 fs.writeFileSync(path.join(testDir, 'src/services/giantMonolith.ts'), lines.join('\n'));
 
+// 12. Monorepo colliding "@/*" aliases across sibling apps (dashboard vs landing)
+fs.mkdirSync(path.join(testDir, 'apps/dashboard/src/lib'), { recursive: true });
+fs.mkdirSync(path.join(testDir, 'apps/landing/src/lib'), { recursive: true });
+fs.mkdirSync(path.join(testDir, 'apps/landing/src/components'), { recursive: true });
+
+fs.writeFileSync(path.join(testDir, 'apps/dashboard/tsconfig.json'), `{
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] }
+  }
+}`);
+fs.writeFileSync(path.join(testDir, 'apps/landing/tsconfig.json'), `{
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] }
+  }
+}`);
+fs.writeFileSync(path.join(testDir, 'apps/dashboard/src/lib/headerStyles.ts'), `
+export const DASHBOARD_STYLES = ['dark'];
+`);
+fs.writeFileSync(path.join(testDir, 'apps/landing/src/lib/headerStyles.ts'), `
+export const LANDING_STYLES = ['light'];
+`);
+fs.writeFileSync(path.join(testDir, 'apps/landing/src/components/Widget.tsx'), `
+import { LANDING_STYLES } from '@/lib/headerStyles';
+export const Widget = () => LANDING_STYLES;
+`);
+
 console.log('--- RUNNING 10/10 MASTER VALIDATION SUITE ---');
 
 const graph = new CodeGraph(testDir).build(true);
@@ -229,6 +255,16 @@ if (!mono || mono.loc < 520) {
   throw new Error(`Monolith LOC calculation failed! Expected >= 520, got ${mono?.loc}`);
 }
 console.log(`✓ Test 10: Monolith detection & accurate LOC calculation (${mono.loc} lines) passed!`);
+
+// Test 11: Scoped tsconfig alias collision resolution in monorepos
+const landingWidget = graph.nodes.get('apps/landing/src/components/Widget.tsx');
+if (!landingWidget || !landingWidget.linksTo.has('apps/landing/src/lib/headerStyles.ts')) {
+  throw new Error('Scoped alias resolution failed! Landing Widget should link to apps/landing/src/lib/headerStyles.ts');
+}
+if (landingWidget.linksTo.has('apps/dashboard/src/lib/headerStyles.ts')) {
+  throw new Error('Cross-app alias leakage detected! Landing Widget leaked into dashboard/src/lib/headerStyles.ts');
+}
+console.log('✓ Test 11: Scoped tsconfig alias resolution (no cross-app @/* collision) passed!');
 
 fs.rmSync(testDir, { recursive: true, force: true });
 console.log('\n=======================================================');
